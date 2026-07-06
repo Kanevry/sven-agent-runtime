@@ -115,6 +115,15 @@ export type EmbeddedRunAttemptResult = {
   messagesSnapshot: AgentMessage[];
   assistantTexts: string[];
   toolMetas: Array<{ toolName: string; meta?: string }>;
+  /**
+   * True when the most recent successful tool call was `update_plan` and
+   * every step in its plan was `completed`. Reset to `false` on any other
+   * successful tool call. Feeds the plan-completed-without-final-answer
+   * retry classifier in `run/incomplete-turn.ts` so a turn that finishes via
+   * `update_plan` with no final visible answer gets a steer instead of
+   * silently disappearing (#73).
+   */
+  lastUpdatePlanAllCompleted?: boolean;
   lastAssistant: AssistantMessage | undefined;
   currentAttemptAssistant?: AssistantMessage | undefined;
   lastToolError?: ToolErrorSummary;

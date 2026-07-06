@@ -64,6 +64,7 @@ function createTestContext(): {
       messagingToolSentMediaUrls: [],
       messagingToolSentTargets: [],
       successfulCronAdds: 0,
+      lastUpdatePlanAllCompleted: false,
       deterministicApprovalPromptSent: false,
       toolExecutionSinceLastBlockReply: false,
     },
@@ -277,6 +278,141 @@ describe("handleToolExecutionEnd cron.add commitment tracking", () => {
     expect(ctx.state.successfulCronAdds).toBe(0);
     expect(ctx.state.itemCompletedCount).toBe(1);
     expect(ctx.state.itemActiveIds.size).toBe(0);
+  });
+});
+
+describe("handleToolExecutionEnd update_plan completion tracking (#73)", () => {
+  it("records an all-completed update_plan result", async () => {
+    const { ctx } = createTestContext();
+
+    await handleToolExecutionEnd(
+      ctx as never,
+      {
+        type: "tool_execution_end",
+        toolName: "update_plan",
+        toolCallId: "tool-plan-1",
+        isError: false,
+        result: {
+          details: {
+            status: "updated",
+            plan: [
+              { step: "Investigate", status: "completed" },
+              { step: "Fix", status: "completed" },
+            ],
+          },
+        },
+      } as never,
+    );
+
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(true);
+  });
+
+  it("does not mark an update_plan result with pending steps as all-completed", async () => {
+    const { ctx } = createTestContext();
+
+    await handleToolExecutionEnd(
+      ctx as never,
+      {
+        type: "tool_execution_end",
+        toolName: "update_plan",
+        toolCallId: "tool-plan-2",
+        isError: false,
+        result: {
+          details: {
+            status: "updated",
+            plan: [
+              { step: "Investigate", status: "completed" },
+              { step: "Fix", status: "in_progress" },
+            ],
+          },
+        },
+      } as never,
+    );
+
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(false);
+  });
+
+  it("does not mark a failed update_plan call as all-completed", async () => {
+    const { ctx } = createTestContext();
+
+    await handleToolExecutionEnd(
+      ctx as never,
+      {
+        type: "tool_execution_end",
+        toolName: "update_plan",
+        toolCallId: "tool-plan-error",
+        isError: true,
+        result: {
+          details: {
+            plan: [{ step: "Investigate", status: "completed" }],
+          },
+        },
+      } as never,
+    );
+
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(false);
+  });
+
+  it("defensively handles a malformed plan without throwing", async () => {
+    const { ctx } = createTestContext();
+
+    await expect(
+      handleToolExecutionEnd(
+        ctx as never,
+        {
+          type: "tool_execution_end",
+          toolName: "update_plan",
+          toolCallId: "tool-plan-malformed",
+          isError: false,
+          result: { details: { plan: "not-an-array" } },
+        } as never,
+      ),
+    ).resolves.not.toThrow();
+
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(false);
+  });
+
+  it("resets the all-completed flag once a later non-plan tool call succeeds", async () => {
+    const { ctx } = createTestContext();
+
+    await handleToolExecutionEnd(
+      ctx as never,
+      {
+        type: "tool_execution_end",
+        toolName: "update_plan",
+        toolCallId: "tool-plan-3",
+        isError: false,
+        result: {
+          details: {
+            status: "updated",
+            plan: [{ step: "Investigate", status: "completed" }],
+          },
+        },
+      } as never,
+    );
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(true);
+
+    await handleToolExecutionStart(
+      ctx as never,
+      {
+        type: "tool_execution_start",
+        toolName: "read",
+        toolCallId: "tool-plan-3-followup",
+        args: { file_path: "/tmp/example.txt" },
+      } as never,
+    );
+    await handleToolExecutionEnd(
+      ctx as never,
+      {
+        type: "tool_execution_end",
+        toolName: "read",
+        toolCallId: "tool-plan-3-followup",
+        isError: false,
+        result: { content: [{ type: "text", text: "ok" }] },
+      } as never,
+    );
+
+    expect(ctx.state.lastUpdatePlanAllCompleted).toBe(false);
   });
 });
 

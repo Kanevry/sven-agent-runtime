@@ -40,6 +40,12 @@ export type EmbeddedPiSubscribeState = {
   itemStartedCount: number;
   itemCompletedCount: number;
   lastToolError?: ToolErrorSummary;
+  /**
+   * True when the most recent successful tool call was `update_plan` with
+   * every step `completed`. Reset to `false` on any other successful tool
+   * call. See `EmbeddedRunAttemptResult["lastUpdatePlanAllCompleted"]` (#73).
+   */
+  lastUpdatePlanAllCompleted: boolean;
 
   blockReplyBreak: "text_end" | "message_end";
   reasoningMode: ReasoningLevel;
@@ -207,6 +213,7 @@ type ToolHandlerState = Pick<
   | "itemStartedCount"
   | "itemCompletedCount"
   | "lastToolError"
+  | "lastUpdatePlanAllCompleted"
   | "pendingMessagingTargets"
   | "pendingMessagingTexts"
   | "pendingMessagingMediaUrls"

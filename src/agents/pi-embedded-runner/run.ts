@@ -159,6 +159,7 @@ import {
   extractPlanningOnlyPlanDetails,
   resolveEmptyResponseRetryInstruction,
   resolveIncompleteTurnPayloadText,
+  resolvePlanCompletedWithoutFinalAnswerRetryInstruction,
   resolvePlanningOnlyRetryLimit,
   resolvePlanningOnlyRetryInstruction,
   resolveReasoningOnlyRetryInstruction,
@@ -1006,6 +1007,10 @@ export async function runEmbeddedPiAgent(
       const maxPlanningOnlyRetryAttempts = resolvePlanningOnlyRetryLimit(executionContract);
       const maxReasoningOnlyRetryAttempts = DEFAULT_REASONING_ONLY_RETRY_LIMIT;
       const maxEmptyResponseRetryAttempts = DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT;
+      // Session-continuation steer only (no replay); keep this narrow like
+      // the compaction-continuation retry rather than the broader
+      // planning-only/reasoning-only limits (#73).
+      const maxPlanCompletedRetryAttempts = 1;
 
       const MAX_TIMEOUT_COMPACTION_ATTEMPTS = 2;
       const MAX_OVERFLOW_COMPACTION_ATTEMPTS = 3;
@@ -1028,6 +1033,7 @@ export async function runEmbeddedPiAgent(
       let planningOnlyRetryAttempts = 0;
       let reasoningOnlyRetryAttempts = 0;
       let emptyResponseRetryAttempts = 0;
+      let planCompletedRetryAttempts = 0;
       let compactionContinuationRetryAttempts = 0;
       let sameModelIdleTimeoutRetries = 0;
       // Cost-runaway breaker for #76293. State lives at the run-loop level
@@ -1063,6 +1069,7 @@ export async function runEmbeddedPiAgent(
       let planningOnlyRetryInstruction: string | null = null;
       let reasoningOnlyRetryInstruction: string | null = null;
       let emptyResponseRetryInstruction: string | null = null;
+      let planCompletedRetryInstruction: string | null = null;
       let compactionContinuationRetryInstruction: string | null = null;
       let nextAttemptPromptOverride: string | null = null;
       const ackExecutionFastPathInstruction = resolveAckExecutionFastPathInstruction({
@@ -1319,6 +1326,7 @@ export async function runEmbeddedPiAgent(
             planningOnlyRetryInstruction,
             reasoningOnlyRetryInstruction,
             emptyResponseRetryInstruction,
+            planCompletedRetryInstruction,
             compactionContinuationRetryInstruction,
           ].filter(
             (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -2791,6 +2799,19 @@ export async function runEmbeddedPiAgent(
                 timedOut,
                 attempt,
               });
+          // Cron/silent-expected runs may legitimately finish without a
+          // visible answer (see resolveSilentToolResultReplyPayload above);
+          // don't steer those toward a forced final answer (#73).
+          const isCronOrSilentExpectedTrigger =
+            params.trigger === "cron" || params.silentExpected === true;
+          const nextPlanCompletedRetryInstruction =
+            emptyAssistantReplyIsSilent || isCronOrSilentExpectedTrigger
+              ? null
+              : resolvePlanCompletedWithoutFinalAnswerRetryInstruction({
+                  aborted,
+                  timedOut,
+                  attempt,
+                });
           if (
             nextPlanningOnlyRetryInstruction &&
             planningOnlyRetryAttempts < maxPlanningOnlyRetryAttempts
@@ -2867,6 +2888,25 @@ export async function runEmbeddedPiAgent(
             );
             continue;
           }
+          if (
+            !nextPlanningOnlyRetryInstruction &&
+            !nextReasoningOnlyRetryInstruction &&
+            !nextEmptyResponseRetryInstruction &&
+            nextPlanCompletedRetryInstruction &&
+            planCompletedRetryAttempts < maxPlanCompletedRetryAttempts
+          ) {
+            planCompletedRetryAttempts += 1;
+            planCompletedRetryInstruction = nextPlanCompletedRetryInstruction;
+            log.warn(
+              `plan marked completed without a final answer: runId=${params.runId} sessionId=${params.sessionId} ` +
+                `provider=${activeErrorContext.provider}/${activeErrorContext.model} — retrying ${planCompletedRetryAttempts}/${maxPlanCompletedRetryAttempts} ` +
+                `with final-answer steer`,
+            );
+            continue;
+          }
+          // Retry exhausted (or gated off for cron/silent-expected runs): fall
+          // through to the existing incomplete-turn side-effect path below,
+          // which surfaces the ⚠️ warning instead of disappearing silently.
           const incompleteTurnText = emptyAssistantReplyIsSilent
             ? null
             : resolveIncompleteTurnPayloadText({

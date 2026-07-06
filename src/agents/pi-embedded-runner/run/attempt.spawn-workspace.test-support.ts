@@ -107,6 +107,7 @@ export function createSubscriptionMock(): SubscriptionMock {
     getPendingToolMediaReply: () => null,
     getVisibleBlockReplyCount: () => 0,
     getSuccessfulCronAdds: () => 0,
+    getLastUpdatePlanAllCompleted: () => false,
     getReplayState: () => ({
       replayInvalid: false,
       hadPotentialSideEffects: false,

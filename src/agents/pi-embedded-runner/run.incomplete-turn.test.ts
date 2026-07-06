@@ -20,10 +20,12 @@ import {
   EMPTY_RESPONSE_RETRY_INSTRUCTION,
   extractPlanningOnlyPlanDetails,
   isLikelyExecutionAckPrompt,
+  PLAN_COMPLETED_RETRY_INSTRUCTION,
   PLANNING_ONLY_RETRY_INSTRUCTION,
   REASONING_ONLY_RETRY_INSTRUCTION,
   resolveAckExecutionFastPathInstruction,
   resolveEmptyResponseRetryInstruction,
+  resolvePlanCompletedWithoutFinalAnswerRetryInstruction,
   resolvePlanningOnlyRetryLimit,
   resolvePlanningOnlyRetryInstruction,
   isIncompleteTerminalAssistantTurn,
@@ -959,6 +961,161 @@ describe("runEmbeddedPiAgent incomplete-turn safety", () => {
     expect(result.payloads?.[0]?.isError).toBe(true);
     expect(result.payloads?.[0]?.text).toContain("Please try again");
     expectWarnMessageWith("reasoning-only retries exhausted");
+  });
+
+  describe("plan-completed-without-final-answer retry (#73)", () => {
+    // provider/model deliberately avoid the gpt-5-family strict-agentic gate
+    // (and ollama/gemini) so planning-only/reasoning-only/empty-response
+    // never fire here — isolates coverage to the new classifier/branch.
+    const NON_GATED_PROVIDER = "openai";
+    const NON_GATED_MODEL = "gpt-4.1";
+
+    function planCompletedNoAnswerAttempt(
+      overrides: Partial<EmbeddedRunAttemptResult> = {},
+    ): EmbeddedRunAttemptResult {
+      return makeAttemptResult({
+        assistantTexts: [],
+        toolMetas: [{ toolName: "update_plan" }],
+        lastUpdatePlanAllCompleted: true,
+        lastAssistant: {
+          role: "assistant",
+          stopReason: "end_turn",
+          provider: NON_GATED_PROVIDER,
+          model: NON_GATED_MODEL,
+          content: [],
+        } as unknown as EmbeddedRunAttemptResult["lastAssistant"],
+        ...overrides,
+      });
+    }
+
+    it("retries a plan-completed turn without a final visible answer with a final-answer steer", async () => {
+      mockedClassifyFailoverReason.mockReturnValue(null);
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(planCompletedNoAnswerAttempt());
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        makeAttemptResult({
+          assistantTexts: ["Done — fixed the bug and verified the tests pass."],
+          lastAssistant: {
+            role: "assistant",
+            stopReason: "end_turn",
+            provider: NON_GATED_PROVIDER,
+            model: NON_GATED_MODEL,
+            content: [{ type: "text", text: "Done — fixed the bug and verified the tests pass." }],
+          } as unknown as EmbeddedRunAttemptResult["lastAssistant"],
+        }),
+      );
+
+      await runEmbeddedPiAgent({
+        ...overflowBaseRunParams,
+        provider: NON_GATED_PROVIDER,
+        model: NON_GATED_MODEL,
+        runId: "run-plan-completed-continuation",
+      });
+
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+      const secondCall = runAttemptCall(1);
+      expect(secondCall.prompt).toContain(PLAN_COMPLETED_RETRY_INSTRUCTION);
+      expectWarnMessageWith("plan marked completed without a final answer");
+    });
+
+    it("does not retry when a final visible answer already exists", () => {
+      const retryInstruction = resolvePlanCompletedWithoutFinalAnswerRetryInstruction({
+        aborted: false,
+        timedOut: false,
+        attempt: planCompletedNoAnswerAttempt({
+          assistantTexts: ["Fixed the bug and verified the tests pass."],
+          lastAssistant: {
+            role: "assistant",
+            stopReason: "end_turn",
+            provider: NON_GATED_PROVIDER,
+            model: NON_GATED_MODEL,
+            content: [{ type: "text", text: "Fixed the bug and verified the tests pass." }],
+          } as unknown as EmbeddedRunAttemptResult["lastAssistant"],
+        }),
+      });
+
+      expect(retryInstruction).toBeNull();
+    });
+
+    it("retries despite side-effect replay metadata (deliberate divergence from the reasoning-only gate above)", () => {
+      // Unlike resolveReasoningOnlyRetryInstruction ("does not retry
+      // reasoning-only GPT turns after side effects" above), this classifier
+      // intentionally does not gate on hadPotentialSideEffects: it steers the
+      // *same* live session rather than replaying it, so side effects already
+      // committed earlier in the turn do not make asking for a final answer
+      // unsafe.
+      const retryInstruction = resolvePlanCompletedWithoutFinalAnswerRetryInstruction({
+        aborted: false,
+        timedOut: false,
+        attempt: planCompletedNoAnswerAttempt({
+          toolMetas: [{ toolName: "edit" }, { toolName: "update_plan" }],
+          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        }),
+      });
+
+      expect(retryInstruction).toBe(PLAN_COMPLETED_RETRY_INSTRUCTION);
+    });
+
+    it("does not retry a plan-completed turn for cron or silent-expected triggers", async () => {
+      mockedClassifyFailoverReason.mockReturnValue(null);
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(planCompletedNoAnswerAttempt());
+
+      await runEmbeddedPiAgent({
+        ...overflowBaseRunParams,
+        provider: NON_GATED_PROVIDER,
+        model: NON_GATED_MODEL,
+        trigger: "cron",
+        runId: "run-plan-completed-cron",
+      });
+
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
+      expectNoWarnMessageWith("plan marked completed without a final answer");
+    });
+
+    it("does not retry a plan-completed turn when silence is expected", async () => {
+      mockedClassifyFailoverReason.mockReturnValue(null);
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(planCompletedNoAnswerAttempt());
+
+      await runEmbeddedPiAgent({
+        ...overflowBaseRunParams,
+        provider: NON_GATED_PROVIDER,
+        model: NON_GATED_MODEL,
+        silentExpected: true,
+        runId: "run-plan-completed-silent-expected",
+      });
+
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
+      expectNoWarnMessageWith("plan marked completed without a final answer");
+    });
+
+    it("does not retry after messaging-tool delivery", () => {
+      const retryInstruction = resolvePlanCompletedWithoutFinalAnswerRetryInstruction({
+        aborted: false,
+        timedOut: false,
+        attempt: planCompletedNoAnswerAttempt({
+          didSendViaMessagingTool: true,
+          messagingToolSentTexts: ["Delivered through the message tool."],
+        }),
+      });
+
+      expect(retryInstruction).toBeNull();
+    });
+
+    it("surfaces the incomplete-turn warning after exhausting the retry", async () => {
+      mockedClassifyFailoverReason.mockReturnValue(null);
+      mockedRunEmbeddedAttempt.mockResolvedValue(planCompletedNoAnswerAttempt());
+
+      const result = await runEmbeddedPiAgent({
+        ...overflowBaseRunParams,
+        provider: NON_GATED_PROVIDER,
+        model: NON_GATED_MODEL,
+        runId: "run-plan-completed-exhausted",
+      });
+
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+      expect(result.payloads?.[0]?.isError).toBe(true);
+      expect(result.payloads?.[0]?.text).toContain("Please try again");
+      expectWarnMessageWith("plan marked completed without a final answer");
+    });
   });
 
   it("detects structured bullet-only plans with intent cues as planning-only GPT turns", () => {

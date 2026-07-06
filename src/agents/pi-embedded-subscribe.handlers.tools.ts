@@ -128,6 +128,25 @@ function isCronAddAction(args: unknown): boolean {
   return normalizeOptionalLowercaseString(action) === "add";
 }
 
+// Defensive: missing/malformed `details.plan` must resolve to `false`, never
+// throw — the model can send arbitrary tool result shapes. Feeds the
+// plan-completed-without-final-answer retry classifier (#73).
+function isUpdatePlanAllCompleted(details: unknown): boolean {
+  if (!details || typeof details !== "object") {
+    return false;
+  }
+  const plan = (details as { plan?: unknown }).plan;
+  if (!Array.isArray(plan) || plan.length === 0) {
+    return false;
+  }
+  return plan.every(
+    (step) =>
+      Boolean(step) &&
+      typeof step === "object" &&
+      (step as { status?: unknown }).status === "completed",
+  );
+}
+
 function buildToolCallSummary(toolName: string, args: unknown, meta?: string): ToolCallSummary {
   const mutation = buildToolMutationState(toolName, args, meta);
   return {
@@ -1030,6 +1049,12 @@ export async function handleToolExecutionEnd(
   // Track committed reminders only when cron.add completed successfully.
   if (!isToolError && toolName === "cron" && isCronAddAction(startData?.args)) {
     ctx.state.successfulCronAdds += 1;
+  }
+  // All-completed update_plan sets this for the runner's silent-finish check
+  // (#73); any other successful tool call clears it so it can't leak forward.
+  if (!isToolError) {
+    ctx.state.lastUpdatePlanAllCompleted =
+      toolName === "update_plan" ? isUpdatePlanAllCompleted(result?.details) : false;
   }
   if (!isToolError && toolName === HEARTBEAT_RESPONSE_TOOL_NAME) {
     const response = normalizeHeartbeatToolResponse(result?.details);

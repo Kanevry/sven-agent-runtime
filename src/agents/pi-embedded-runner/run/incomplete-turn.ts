@@ -19,6 +19,7 @@ import {
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { assessLastAssistantMessage } from "../thinking.js";
 import type { EmbeddedRunLivenessState } from "../types.js";
+import { resolveFinalAssistantVisibleText } from "./helpers.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
 type ReplayMetadataAttempt = Pick<
@@ -64,6 +65,21 @@ type PlanningOnlyAttempt = Pick<
   | "messagingToolSentMediaUrls"
   | "messagingToolSentTargets"
   | "toolMetas"
+>;
+
+type PlanCompletedAttempt = Pick<
+  EmbeddedRunAttemptResult,
+  | "lastUpdatePlanAllCompleted"
+  | "toolMetas"
+  | "lastAssistant"
+  | "clientToolCalls"
+  | "yieldDetected"
+  | "didSendDeterministicApprovalPrompt"
+  | "lastToolError"
+  | "didSendViaMessagingTool"
+  | "messagingToolSentTexts"
+  | "messagingToolSentMediaUrls"
+  | "messagingToolSentTargets"
 >;
 
 type SilentToolResultAttempt = Pick<
@@ -193,6 +209,8 @@ export const ACK_EXECUTION_FAST_PATH_INSTRUCTION =
   "The latest user message is a short approval to proceed. Do not recap or restate the plan. Start with the first concrete tool action immediately. Keep any user-facing follow-up brief and natural.";
 export const STRICT_AGENTIC_BLOCKED_TEXT =
   "Agent stopped after repeated plan-only turns without taking a concrete action. No concrete tool action or external side effect advanced the task.";
+export const PLAN_COMPLETED_RETRY_INSTRUCTION =
+  "The plan is marked completed but no final user-visible answer was sent. Do not run more tools and do not restate the plan. Reply to the user now with a short summary of the outcome.";
 
 export type PlanningOnlyPlanDetails = {
   explanation: string;
@@ -872,4 +890,40 @@ export function resolvePlanningOnlyRetryInstruction(params: {
     return null;
   }
   return PLANNING_ONLY_RETRY_INSTRUCTION;
+}
+
+/**
+ * Detects a turn that finished via `update_plan` marking every step
+ * `completed` as its last action, with no final user-visible answer ever
+ * produced (#73 silent-finish). Unlike `resolvePlanningOnlyRetryInstruction`/
+ * `resolveReasoningOnlyRetryInstruction`, this intentionally does NOT gate on
+ * `resolveAttemptReplayMetadata(...).hadPotentialSideEffects`: the retry this
+ * feeds (run.ts) is a session-continuation steer on the *same* live session,
+ * not a prompt replay, so side effects already committed earlier in the turn
+ * do not make asking the model for a final answer unsafe. Gating on side
+ * effects here would defeat the fix, since the exact failure mode is a turn
+ * that already did real work and then went silent.
+ */
+export function resolvePlanCompletedWithoutFinalAnswerRetryInstruction(params: {
+  aborted: boolean;
+  timedOut: boolean;
+  attempt: PlanCompletedAttempt;
+}): string | null {
+  const lastToolMeta = params.attempt.toolMetas.at(-1);
+  if (
+    params.attempt.lastUpdatePlanAllCompleted !== true ||
+    lastToolMeta?.toolName !== "update_plan" ||
+    params.aborted ||
+    params.timedOut ||
+    params.attempt.clientToolCalls ||
+    params.attempt.yieldDetected ||
+    params.attempt.didSendDeterministicApprovalPrompt ||
+    params.attempt.lastToolError ||
+    hasMessagingToolDeliveryEvidence(params.attempt) ||
+    resolveFinalAssistantVisibleText(params.attempt.lastAssistant)
+  ) {
+    return null;
+  }
+
+  return PLAN_COMPLETED_RETRY_INSTRUCTION;
 }

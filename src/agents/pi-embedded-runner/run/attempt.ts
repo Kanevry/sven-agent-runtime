@@ -3189,9 +3189,8 @@ export async function runEmbeddedAttempt(
         prompt: string,
         options?: Parameters<typeof activeSession.prompt>[1],
       ): Promise<void> =>
-        withOwnedSessionTranscriptWrites(
-          ownedTranscriptWriteContext,
-          async () => abortable(trackPromptSettlePromise(activeSession.prompt(prompt, options))),
+        withOwnedSessionTranscriptWrites(ownedTranscriptWriteContext, async () =>
+          abortable(trackPromptSettlePromise(activeSession.prompt(prompt, options))),
         );
       const onBlockReply = params.onBlockReply
         ? bindOwnedSessionTranscriptWrites(ownedTranscriptWriteContext, params.onBlockReply)
@@ -3255,6 +3254,7 @@ export async function runEmbeddedAttempt(
         getPendingToolMediaReply,
         getVisibleBlockReplyCount,
         getSuccessfulCronAdds,
+        getLastUpdatePlanAllCompleted,
         getReplayState,
         didSendViaMessagingTool,
         didSendDeterministicApprovalPrompt,
@@ -4825,6 +4825,7 @@ export async function runEmbeddedAttempt(
         toolAudioAsVoice: pendingToolMediaReply?.audioAsVoice,
         toolTrustedLocalMedia: pendingToolMediaReply?.trustedLocalMedia,
         successfulCronAdds: getSuccessfulCronAdds(),
+        lastUpdatePlanAllCompleted: getLastUpdatePlanAllCompleted(),
         cloudCodeAssistFormatError: Boolean(
           lastAssistant?.errorMessage && isCloudCodeAssistFormatError(lastAssistant.errorMessage),
         ),
