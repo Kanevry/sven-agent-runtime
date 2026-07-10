@@ -118,7 +118,7 @@ describe("codex plugin", () => {
     expect((mockCallArg(registerProvider) as { id?: string } | undefined)?.id).toBe("codex");
   });
 
-  it("only claims the codex provider by default", () => {
+  it("claims the codex and openai providers by default", () => {
     const harness = createCodexAppServerAgentHarness();
 
     expect(harness.deliveryDefaults?.sourceVisibleReplies).toBe("message_tool");
@@ -126,12 +126,23 @@ describe("codex plugin", () => {
       harness.supports({ provider: "codex", modelId: "gpt-5.4", requestedRuntime: "auto" })
         .supported,
     ).toBe(true);
-    const unsupported = harness.supports({
-      provider: "openai-codex",
-      modelId: "gpt-5.4",
-      requestedRuntime: "auto",
-    });
-    expect(unsupported.supported).toBe(false);
+    expect(
+      harness.supports({ provider: "codex", modelId: "gpt-5.5", requestedRuntime: "auto" }),
+    ).toEqual({ supported: true, priority: 100 });
+    expect(
+      harness.supports({ provider: "openai", modelId: "gpt-5.5", requestedRuntime: "codex" })
+        .supported,
+    ).toBe(true);
+
+    for (const provider of ["xai", "openai-codex", "google"]) {
+      const unsupported = harness.supports({
+        provider,
+        modelId: "gpt-5.4",
+        requestedRuntime: "auto",
+      });
+      expect(unsupported.supported).toBe(false);
+      expect(unsupported.reason).toBe("provider is not one of: codex, openai");
+    }
   });
 
   it("enables the native hook relay for public Codex app-server attempts", async () => {
